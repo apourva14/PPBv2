@@ -7,8 +7,11 @@
 _vio_estimator="${1:-}"
 case "$_vio_estimator" in
   openvins) _vio_ws=/opt/vio/openvins_ws/install ;;
+  # MAC-VO is plain Python in its own virtualenv (/opt/macvo-venv, docker/Dockerfile.gpu);
+  # its offline bench uses no ROS workspace.
+  macvo) _vio_ws="" ;;
   *)
-    echo "usage: source vio_env.sh <openvins>" >&2
+    echo "usage: source vio_env.sh <openvins|macvo>" >&2
     return 2 2>/dev/null || exit 2 ;;
 esac
 
@@ -19,6 +22,7 @@ fi
 
 # setup.bash scripts reference unset variables; do not run them under `set -u`.
 _vio_had_u=0; case $- in *u*) _vio_had_u=1; set +u ;; esac
+if [ -n "$_vio_ws" ]; then
 source /opt/ros/humble/setup.bash
 source "$_vio_ws/setup.bash"
 # Fusion layer (robot_localization); independent of the frontend workspace.
@@ -31,6 +35,7 @@ fi
 # Offline bench runner for this frontend (e.g. /ppb_ws/install_openvins).
 if [ -f "/ppb_ws/install_$_vio_estimator/setup.bash" ]; then
   source "/ppb_ws/install_$_vio_estimator/setup.bash"
+fi
 fi
 [ "$_vio_had_u" = 1 ] && set -u
 

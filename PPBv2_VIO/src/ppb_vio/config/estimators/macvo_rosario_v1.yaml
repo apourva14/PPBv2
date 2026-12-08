@@ -1,0 +1,43 @@
+# MAC-VO (learned stereo visual odometry, CMU AirLab, MIT), Rosario v1 stereo
+# (ZED 672x376 @ 15 Hz). GPU only: runs in docker/Dockerfile.gpu through
+# scripts/run_bench.sh macvo rosario_v1 <sequence>.
+#
+# Why it is here: OpenVINS tracks sparse corners and treats every match as equally
+# reliable, which is what repetitive crop rows break. MAC-VO's matcher predicts a
+# covariance per match and both selects keypoints and weights the pose solve with it.
+# Its weights come from TartanAir (synthetic); nothing here is tuned to a field yet, so
+# this profile is the upstream "fast" configuration, unchanged except as listed.
+#
+# What MAC-VO is not: no IMU, no gravity, no loop closure, no pose covariance, and
+# frame-to-frame only (drift accumulates). It is a relative-motion sensor for the factor
+# graph, not a replacement for it.
+estimator: macvo
+upstream:
+  # Relative to the pinned clone (/opt/vio/macvo, commit in /opt/vio/VERSIONS).
+  # 12.5 fps at 480x640 on an RTX 6000 Ada, 2.7 GB VRAM (upstream numbers).
+  config: Config/Experiment/MACVO/MACVO_Fast.yaml
+# Dotted keys under the upstream config's `Odometry`; each must already exist there.
+overrides:
+  # Dense mapping (2000 extra points per frame kept in memory) is not used by the bench.
+  args.mapping: false
+input:
+  left_topic: /vio/cam0/image_raw
+  right_topic: /vio/cam1/image_raw
+  # 0 = keep only pixels valid in both rectified views (no black borders).
+  rectify_alpha: 0.0
+  # {height: H, width: W} to scale + centre-crop (MAC-VO SmartResizeFrame), null = native.
+  resize: null
+  # Use every Nth stereo pair (2 halves the frame rate the GPU must keep up with).
+  frame_stride: 1
+# PLACEHOLDER, not estimated by MAC-VO: sigma = floor + per_m * distance driven. It keeps
+# the /vio/odom contract and the health gate working; do not fuse with it. The real
+# per-pair covariance comes from MAC-VO's two-frame optimizer (not exported upstream yet).
+covariance:
+  position_sigma_floor_m: 0.05
+  position_sigma_per_m: 0.02
+  orientation_sigma_floor_deg: 0.5
+  orientation_sigma_deg_per_m: 0.02
+output:
+  odom_topic: /macvo/odomimu
+  # Finite-difference velocity of the IMU frame, expressed in the IMU frame.
+  linear_velocity_frame: child

@@ -1,0 +1,27 @@
+# GPU machine (x86_64 + NVIDIA): MAC-VO offline bench. Run from PPBv2_VIO/:
+#   docker compose -f docker/compose.gpu.yaml build
+#   docker compose -f docker/compose.gpu.yaml run --rm bench bash
+name: ppbv2-vio-gpu
+
+services:
+  bench:
+    image: ppbv2-vio-gpu:macvo
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.gpu
+    volumes:
+      - ..:/ppbv2_vio
+      # Datasets, model weights and run outputs stay outside git (PPBv2_VIO/data is ignored).
+      - ${VIO_DATA_DIR:-../data}:/data
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    # MAC-VO's optimizer runs in a worker process and passes tensors through shared memory.
+    shm_size: "8gb"
+    init: true
+    stdin_open: true
+    tty: true

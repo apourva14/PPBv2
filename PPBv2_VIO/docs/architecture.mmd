@@ -1,0 +1,190 @@
+---
+title: PPBv2 localization architecture (VIO, local fusion, global fusion)
+---
+flowchart TB
+
+  %% ================= Sensors and actuators =================
+  subgraph HW["Sensors"]
+    direction LR
+    CAML["Stereo camera left<br/>planned global-shutter nav camera"]
+    CAMR["Stereo camera right<br/>planned global-shutter nav camera"]
+    TRIG["Trigger board<br/>Arduino strobe"]
+    IMU["Raw IMU ≥ ±16 g, 100–200 Hz<br/>hardware-synced to trigger<br/>NEW HARDWARE, Task 5<br/>HWT905 is AHRS-only"]
+    CAN["Amiga CAN / gRPC<br/>wheel speeds"]
+    GNSS["UM982 dual-antenna RTK<br/>ANT1 position, ANT2 heading<br/>NTRIP RTCM3 corrections"]
+  end
+
+  TRIG -.->|"trigger"| CAML
+  TRIG -.->|"trigger"| CAMR
+  TRIG -.->|"sync"| IMU
+
+  %% ================= Calibration =================
+  subgraph CAL["Calibration · Task 5"]
+    direction LR
+    KAL["Kalibr<br/>stereo + camera–IMU<br/>spatial + temporal"]
+    ALLAN["Allan variance<br/>IMU noise parameters"]
+    K2O["kalibr_to_openvins.py<br/>versioned calibration folder<br/>+ platform.yaml health limits"]
+    KAL --> K2O
+    ALLAN --> K2O
+  end
+
+  %% ================= Drivers =================
+  subgraph DRV["Drivers"]
+    direction LR
+    IMUD["IMU driver<br/>hardware timestamps<br/>on Orin"]
+    WON["wheel_odom_node, Task 6<br/>on Pi 5<br/>calibrated scale + track width"]
+    UMD["um982_driver<br/>exists, on Pi 5"]
+    STF["Static TF publisher<br/>base_link → imu_link, cam_left, cam_right,<br/>gps_ant1, gps_ant2"]
+  end
+
+  IMUT[["/imu/data<br/>sensor_msgs/Imu, imu_link"]]
+  WODOM[["/wheel/odom<br/>nav_msgs/Odometry<br/>vx, yaw rate, vy = 0"]]
+  GFIX[["/gps/fix<br/>sensor_msgs/NavSatFix"]]
+  GDAT[["/gps/datum"]]
+  GHEAD[["dual-antenna heading"]]
+
+  IMU --> IMUD --> IMUT
+  CAN --> WON --> WODOM
+  GNSS --> UMD
+  UMD --> GFIX
+  UMD --> GDAT
+  UMD --> GHEAD
+
+  %% ================= Layer 1: VIO =================
+  subgraph L1["Layer 1 · VIO"]
+    direction TB
+    OV["OpenVINS<br/>Jetson AGX Orin, ROS 2 Humble, CPU<br/>MSCKF stereo-inertial<br/>ZUPT, online camera–IMU calibration<br/>publishes NO TF"]
+    ADP["vio_odom_adapter<br/>IMU → base_link extrinsic<br/>covariance_scale<br/>vio_health divergence gate"]
+    VODOM[["/vio/odom<br/>nav_msgs/Odometry + covariance<br/>vio_world → base_link"]]
+    VSTAT[["/vio/status<br/>DiagnosticArray<br/>OK / WARN / DIVERGED"]]
+    OV -->|"raw OpenVINS odometry"| ADP
+    ADP --> VODOM
+    ADP --> VSTAT
+  end
+
+  CAML -->|"left image"| OV
+  CAMR -->|"right image"| OV
+  IMUT --> OV
+  K2O -.->|"estimator config"| OV
+
+  %% ================= Layer 2: local fusion =================
+  subgraph L2["Layer 2 · local fusion"]
+    direction TB
+    VGATE["vio_gate, NEW<br/>withhold while DIVERGED<br/>on recovery: drop first message or re-base<br/>so the differential delta never jumps"]
+    VGO[["/vio/odom_gated"]]
+    EKFL["ekf_local, robot_localization<br/>CPU, on Orin or Pi 5<br/>world_frame = odom, 50 Hz, two_d_mode<br/>imu0: gyro + accel<br/>odom0: wheel vx, vyaw<br/>odom1: VIO pose, DIFFERENTIAL"]
+    OLOC[["/odometry/local<br/>odom → base_link"]]
+    VGATE --> VGO --> EKFL
+    EKFL --> OLOC
+  end
+
+  VODOM --> VGATE
+  VSTAT --> VGATE
+  IMUT --> EKFL
+  WODOM --> EKFL
+
+  %% ================= Layer 3: global fusion =================
+  subgraph L3["Layer 3 · global fusion · FUTURE"]
+    direction TB
+    GQG["gps_quality_gate<br/>Task 4 offline, Task 8 live<br/>covariance from fix type, diff-age,<br/>HDOP/VDOP, heading σ<br/>tiny when fixed, inflated when float,<br/>effectively infinite when denied"]
+    GFG[["/gps/fix_gated"]]
+    NST["navsat_transform_node<br/>30 Hz, zero_altitude, use_odometry_yaw<br/>wait_for_datum, datum = /gps/datum"]
+    OGPS[["/odometry/gps<br/>map frame"]]
+    EKFG["ekf_global, robot_localization<br/>world_frame = map<br/>imu0, odom0, odom1 as in ekf_local<br/>odom2: GPS absolute x, y<br/>yaw: dual-antenna heading when valid"]
+    OGLOB[["/odometry/global<br/>map → base_link"]]
+    HS["health_supervisor<br/>healthy → degraded → denied → recovery"]
+    GQG --> GFG --> NST --> OGPS --> EKFG --> OGLOB
+  end
+
+  GFIX --> GQG
+  GDAT --> NST
+  GHEAD -->|"absolute yaw when valid"| EKFG
+  OGLOB -.->|"odometry yaw"| NST
+  IMUT -.->|"same inputs as ekf_local"| EKFG
+  WODOM -.-> EKFG
+  VGO -.-> EKFG
+  VSTAT --> HS
+  GQG -->|"GPS quality"| HS
+
+  %% ================= TF tree =================
+  subgraph TFT["TF tree · one owner each"]
+    direction TB
+    TMAP["map<br/>ENU, transverse Mercator at datum<br/>may jump"]
+    TODOM["odom<br/>continuous, smooth"]
+    TBASE["base_link"]
+    TSENS["imu_link, cam_left, cam_right,<br/>gps_ant1, gps_ant2"]
+    TMAP -->|"ekf_global, rate-limited"| TODOM
+    TODOM -->|"ekf_local"| TBASE
+    TBASE -->|"static"| TSENS
+  end
+
+  EKFL -.->|"publishes TF"| TODOM
+  EKFG -.->|"publishes TF"| TMAP
+  STF -.->|"publishes TF"| TSENS
+
+  %% ================= Navigation and safety =================
+  subgraph NAV["Navigation + safety"]
+    direction TB
+    WPF["waypoint_follower<br/>Raspberry Pi 5, ROS 2 Jazzy"]
+    RTKM["rtk_monitor<br/>hard stop kept as a<br/>covariance-bounded backstop<br/>NEVER removed"]
+    TMUX["twist_mux"]
+    FEATHER["Feather M4 CAN bridge"]
+    MOT["Amiga motors"]
+    WPF -->|"velocity command"| TMUX
+    RTKM -->|"stop"| TMUX
+    TMUX --> FEATHER --> MOT
+  end
+
+  UMD -.->|"TODAY: RTK pose as Odometry, map → base_link<br/>retired at Task 8"| WPF
+  UMD -.->|"TODAY: rtk_status_flag"| RTKM
+  OGLOB ==>|"Task 8: repoint follower"| WPF
+  OGLOB -.->|"covariance bound"| RTKM
+  HS -.->|"degradation state"| WPF
+
+  %% ================= Offline verification =================
+  subgraph VER["Offline verification"]
+    direction TB
+    DS["Datasets, CPU, no robot<br/>EuRoC, Rosario v1<br/>KITTI, KAIST"]
+    BENCH["run_bench.sh + stress suite<br/>frame drop, jitter, blackout,<br/>IMU drop, mid-row start"]
+    INJ["GPS dropout / degradation injector"]
+    SCORE["Scoring + acceptance gate<br/>ATE, RTE, NEES, yaw drift, coverage<br/>jump-free re-anchor"]
+    DS --> BENCH
+    DS --> INJ
+    BENCH --> SCORE
+  end
+
+  BENCH -.->|"offline serial runner"| OV
+  INJ -.->|"degraded /gps/fix"| GQG
+  VODOM -.-> SCORE
+  OLOC -.->|"validation only, never reaches motors before Task 8"| SCORE
+  OGLOB -.-> SCORE
+
+  %% ================= Legend =================
+  subgraph LEG["Legend"]
+    direction LR
+    LB["built, in repo"]:::built
+    LN["to build, Stage 1A / 1B"]:::new
+    LF["future, Layer 3 / live"]:::future
+    LH["hardware prerequisite"]:::hw
+    LS["safety, untouched"]:::safety
+    LE["existing PPBv2"]:::ext
+    LT[["ROS topic"]]:::topic
+    LB ~~~ LN ~~~ LF ~~~ LH ~~~ LS ~~~ LE ~~~ LT
+  end
+
+  %% ================= Styles =================
+  classDef built fill:#d6f5d6,stroke:#2e7d32,color:#000
+  classDef new fill:#fff3c4,stroke:#b8860b,color:#000
+  classDef future fill:#e3e8ff,stroke:#3f51b5,color:#000,stroke-dasharray:5 3
+  classDef hw fill:#ffe0e0,stroke:#c62828,color:#000
+  classDef safety fill:#ffcccc,stroke:#b71c1c,color:#000,stroke-width:3px
+  classDef ext fill:#eeeeee,stroke:#757575,color:#000
+  classDef topic fill:#ffffff,stroke:#616161,color:#000
+
+  class OV,ADP,K2O,DS,BENCH,SCORE built
+  class VGATE,EKFL,WON,STF,IMUD,INJ new
+  class GQG,NST,EKFG,HS future
+  class IMU,CAML,CAMR,KAL,ALLAN hw
+  class RTKM safety
+  class CAN,GNSS,TRIG,UMD,WPF,TMUX,FEATHER,MOT ext
+  class IMUT,WODOM,GFIX,GDAT,GHEAD,VODOM,VSTAT,VGO,OLOC,GFG,OGPS,OGLOB topic

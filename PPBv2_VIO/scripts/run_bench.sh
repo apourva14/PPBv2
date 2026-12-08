@@ -3,19 +3,22 @@
 # message can be dropped and a run is repeatable on any machine (8 GB laptop
 # included). Use run_replay.sh for live end-to-end checks of the ROS nodes.
 #
-#   /ppbv2_vio/scripts/run_bench.sh <openvins> <euroc|rosario_v1> <SEQUENCE> \
+#   /ppbv2_vio/scripts/run_bench.sh <openvins|macvo> <euroc|rosario_v1|ppbv2> <SEQUENCE> \
 #       [--profile NAME|PATH] [--bag PATH] [--tag TAG] [--acceptance FILE|none]
 #
 #   --profile  estimator profile (default <frontend>_<dataset>), e.g. a tuning variant
 #   --bag      input bag instead of /data/<dataset>/<SEQUENCE>/ros2_bag (stress bags)
 #   --tag      suffix for the run folder name
 #
+# macvo needs the GPU image (docker/compose.gpu.yaml) and the weights
+# (scripts/fetch_macvo_models.sh); openvins runs in the laptop/Orin image.
+#
 # Writes /data/runs/<UTC time>_bench_<frontend>_<SEQUENCE>[_TAG]/ with the exact
 # estimator config, estimator output + timing, /vio/odom + /vio/status (record/),
 # estimate.tum, evaluation.json, summary.txt. Exit: 0 pass, 1 fail, 2 usage.
 set -euo pipefail
 
-usage() { sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+usage() { sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 [ $# -ge 3 ] || usage
 FRONTEND=$1; DATASET=$2; SEQUENCE=$3; shift 3
 PROFILE=""; BAG=""; TAG=""; ACCEPTANCE=/ppbv2_vio/tools/acceptance.yaml
@@ -58,22 +61,36 @@ source "$REPO/scripts/vio_env.sh" "$FRONTEND"
 } > "$RUN_DIR/run_info.yaml"
 echo "== run directory: $RUN_DIR"
 
-ENTRY=$(ros2 run ppb_vio prepare_estimator_config --profile "$PROFILE" --run-dir "$RUN_DIR" "${CALIB_ARGS[@]}")
-
 echo "== $FRONTEND (serial) on $(basename "$(dirname "$BAG")")/$(basename "$BAG")"
 case "$FRONTEND" in
   openvins)
+    ENTRY=$(ros2 run ppb_vio prepare_estimator_config --profile "$PROFILE" --run-dir "$RUN_DIR" "${CALIB_ARGS[@]}")
     set +e
     ros2 run ppb_vio_openvins openvins_serial "$ENTRY" "$BAG" "$RUN_DIR/estimator" \
       > "$RUN_DIR/estimator.log" 2>&1
     rc=$?
     set -e
-    tail -1 "$RUN_DIR/estimator.log"
-    if [ "$rc" -eq 3 ]; then echo "FAIL: $FRONTEND never initialized" | tee "$RUN_DIR/summary.txt"; exit 1; fi
-    [ "$rc" -eq 0 ] || { echo "$FRONTEND failed (exit $rc); see $RUN_DIR/estimator.log" >&2; exit 1; }
+    ;;
+  macvo)
+    # Plain Python in the GPU image, no ROS. The rig calibration is the Kalibr-derived
+    # file the dataset loader / kalibr_to_openvins.py wrote (<dataset>/openvins/).
+    PROFILE_FILE=$PROFILE
+    [ -f "$PROFILE_FILE" ] || PROFILE_FILE=$REPO/src/ppb_vio/config/estimators/$PROFILE.yaml
+    [ -f "$PROFILE_FILE" ] || { echo "estimator profile not found: $PROFILE" >&2; exit 1; }
+    cp "$PROFILE_FILE" "$RUN_DIR/profile.yaml"
+    set +e
+    "${MACVO_PYTHON:-/opt/macvo-venv/bin/python}" "$REPO/tools/macvo_serial.py" \
+      --profile "$RUN_DIR/profile.yaml" --bag "$BAG" --calibration-dir "$DS_DIR/openvins" \
+      --platform "$PLATFORM" --run-dir "$RUN_DIR" ${MACVO_MAX_FRAMES:+--max-frames "$MACVO_MAX_FRAMES"} \
+      > "$RUN_DIR/estimator.log" 2>&1
+    rc=$?
+    set -e
     ;;
   *) echo "no offline runner for frontend '$FRONTEND' yet" >&2; exit 2 ;;
 esac
+tail -1 "$RUN_DIR/estimator.log"
+if [ "$rc" -eq 3 ]; then echo "FAIL: $FRONTEND never initialized" | tee "$RUN_DIR/summary.txt"; exit 1; fi
+[ "$rc" -eq 0 ] || { echo "$FRONTEND failed (exit $rc); see $RUN_DIR/estimator.log" >&2; exit 1; }
 
 echo "== /vio/odom + /vio/status (offline adapter)"
 "${TOOLS_PY[@]}" "$REPO/tools/offline_adapter.py" --input "$RUN_DIR/estimator/odom" \

@@ -1,0 +1,33 @@
+# MAC-VO runtime (/opt/macvo-venv in docker/Dockerfile.gpu), from the upstream
+# requirements.txt + Docker/Dockerfile at the pinned commit. Upstream leaves most of
+# these unpinned; the pins below are the ones that must agree with each other
+# (xformers 0.0.27.post2 is built against torch 2.4.0). The image records the resolved
+# set in /opt/vio/macvo-requirements.freeze.txt: after the first working run on the GPU
+# machine, commit that file as requirements-macvo.lock.txt and install from it.
+torch==2.4.0
+torchvision==0.19.0
+xformers==0.0.27.post2
+pypose>=0.6.8
+numpy<2.0.0
+opencv-python-headless==4.10.0.84
+cupy-cuda12x
+timm==0.9.12
+einops
+yacs
+matplotlib==3.8.4
+rerun-sdk==0.21.0
+evo
+tabulate
+tqdm
+rich
+pyyaml
+wandb
+pillow
+scipy
+flow_vis
+h5py
+onnx
+jaxtyping
+typeguard==2.13.3
+# Reads /vio/* bags and writes the estimator odometry bag (tools/macvo_serial.py).
+rosbags==0.11.5

@@ -1,0 +1,47 @@
+---
+title: "Layered Option 2: VIO is one sensor, robot_localization fuses wheel + RTK"
+---
+flowchart LR
+
+  subgraph IN["Sensors"]
+    direction TB
+    CAM["Stereo camera"]
+    IMU["Raw IMU"]
+    WHEEL["Wheel odometry<br/>Amiga CAN"]
+    RTK["UM982 dual-antenna RTK"]
+  end
+
+  VIO["1 · VIO<br/>OpenVINS<br/>publishes no TF"]
+  LOCAL["2 · Local EKF<br/>odom frame<br/>IMU + wheel + VIO"]
+  GATE["RTK quality gate<br/>+ navsat_transform"]
+  GLOBAL["3 · Global EKF<br/>map frame<br/>adds quality-gated RTK"]
+  OUT[["4 · /odometry/global<br/>fused pose"]]
+  WPF["waypoint_follower"]
+  RTKM["rtk_monitor<br/>backstop stop"]
+
+  CAM --> VIO
+  IMU --> VIO
+  VIO -->|"/vio/odom + covariance"| LOCAL
+  IMU --> LOCAL
+  WHEEL -->|"first-class input"| LOCAL
+  LOCAL -->|"odom → base_link<br/>continuous, smooth"| GLOBAL
+  RTK --> GATE -->|"weighted by fix type, DOP"| GLOBAL
+  GLOBAL -->|"map → odom<br/>rate-limited"| OUT
+  OUT --> WPF
+  OUT -.->|"covariance bound"| RTKM
+
+  classDef s1 fill:#3a68c4,stroke:#2a4f99,color:#fff
+  classDef s2 fill:#7b4fae,stroke:#5c3a85,color:#fff
+  classDef s3 fill:#e07b2c,stroke:#b35f1d,color:#fff
+  classDef s4 fill:#2e8b57,stroke:#1f6640,color:#fff
+  classDef sensor fill:#f2f2f2,stroke:#888,color:#000
+  classDef nav fill:#ffffff,stroke:#888,color:#000
+  classDef safety fill:#ffd6d6,stroke:#b71c1c,color:#000,stroke-width:2px
+
+  class VIO s1
+  class LOCAL s2
+  class GLOBAL,GATE s3
+  class OUT s4
+  class CAM,IMU,WHEEL,RTK sensor
+  class WPF nav
+  class RTKM safety

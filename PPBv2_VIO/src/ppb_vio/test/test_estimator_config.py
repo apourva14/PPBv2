@@ -5,6 +5,7 @@ import pytest
 import yaml
 
 from ppb_vio.lib.estimator_config import apply_override, ConfigError, materialize, Override
+from ppb_vio.lib.macvo_frames import PlaceholderCovariance
 
 CAMERA = """%YAML:1.0 # need to specify the file type at the top!
 
@@ -99,9 +100,18 @@ def test_materialize_refuses_to_overwrite(tmp_path):
 @pytest.mark.parametrize('profile', sorted((PACKAGE_DIR / 'config' / 'estimators').glob('*.yaml')))
 def test_shipped_profiles_are_well_formed(profile):
     p = yaml.safe_load(profile.read_text())
-    assert p['estimator'] in ('openvins',)
+    assert p['estimator'] in ('openvins', 'macvo')
     assert p['output']['linear_velocity_frame'] in ('child', 'parent')
     assert p['output']['odom_topic'] not in ('/robot/odom', '/vio/odom')
+    if p['estimator'] == 'macvo':
+        # Read by tools/macvo_serial.py: dotted-key overrides of the upstream MAC-VO config.
+        assert p['upstream']['config'].endswith('.yaml')
+        assert isinstance(p['overrides'], dict) and all('.' in k for k in p['overrides'])
+        topics = [p['input']['left_topic'], p['input']['right_topic']]
+        assert all(t.startswith('/vio/') for t in topics) and len(set(topics)) == 2
+        assert int(p['input']['frame_stride']) >= 1
+        PlaceholderCovariance(**p['covariance'])
+        return
     for o in p['overrides']:
         Override(o['file'], o['section'], o['key'], o['value'])
     topics = [o['value'] for o in p['overrides'] if o['key'] in ('topic', 'rostopic')]

@@ -120,11 +120,65 @@ Lessons carried into the PPBv2 profile and tools:
 Figures: `data/plots/` (`tools/plot_trajectories.py`). Tables: `data/bench/`
 (`tools/bench_summary.py`).
 
+## MAC-VO frontend (learned stereo VO, GPU): set up, not yet run
+
+Crop rows are repetitive, and OpenVINS trusts every corner match equally. [MAC-VO](https://github.com/MAC-VO/MAC-VO)
+(CMU AirLab, MIT, pinned `8683b532`) predicts a covariance for every match and uses it to
+pick keypoints and to weight the pose solve, so ambiguous matches are dropped or
+down-weighted instead of trusted. It is a second frontend behind the same bench, scored on
+the same data as OpenVINS. Its weights are from TartanAir (synthetic); whether they hold
+on a field is exactly what the first run measures.
+
+It is stereo **visual** odometry: no IMU, no gravity, no loop closure, frame-to-frame only,
+and it outputs no pose covariance. It is meant as the relative-motion sensor of the
+IMU + VO + wheel + GPS factor graph (GTSAM, next stage), not as a replacement for fusion.
+
+On the GPU machine (x86_64, NVIDIA, >= 6 GB VRAM, NVIDIA Container Toolkit):
+
+```bash
+cd PPBv2_VIO
+scripts/fetch_macvo_models.sh                                  # 77 MB -> data/models/macvo
+docker compose -f docker/compose.gpu.yaml build
+docker compose -f docker/compose.gpu.yaml run --rm bench bash
+MACVO_MAX_FRAMES=50 /ppbv2_vio/scripts/run_bench.sh macvo rosario_v1 sequence02 --tag smoke
+/ppbv2_vio/scripts/run_bench.sh macvo rosario_v1 sequence02    # compare: OpenVINS 3.03 m ATE
+```
+
+The dataset folder (`data/rosario_v1/sequence02`: bag, `openvins/` calibration,
+`platform.yaml`, ground truth) is copied from the laptop or rebuilt with the loader.
+`tools/macvo_serial.py` reads stereo pairs from the bag, rectifies them from the rig
+calibration, runs MAC-VO, and writes the same `estimator/odom` + `timing.csv` that
+`openvins_serial` writes, so the adapter, health gate and scoring are shared. It also keeps
+MAC-VO's raw poses (`estimator/macvo_poses.npy`); `--from-poses` redoes the frame conversion
+from them without a GPU.
+
+| Checked on the laptop (no GPU) | Result |
+|---|---|
+| Rectification on real Rosario pairs | row offset 15.8 px -> 0.00 px, baseline 0.1187 m |
+| Frame conversion + bag + adapter + scoring, fed a stand-in trajectory | SE(3)-aligned ATE identical to its source (2.751 m) |
+| Unit tests | `test_macvo_frames.py` |
+| **Not checked** | the GPU image build and MAC-VO itself (needs CUDA) |
+
+Known limits of this stage:
+
+1. `/vio/odom` covariance and twist are **not** MAC-VO outputs: twist is a finite difference,
+   covariance a distance-proportional placeholder (profile `covariance:`). Do not fuse with
+   it. The real per-pair covariance is the inverse Hessian of MAC-VO's two-frame optimizer,
+   which upstream does not export; exporting it is the first step of the GTSAM stage.
+2. The world frame is `base_link` at the first image, gravity-aligned only if the robot
+   starts level (0.2 m of ATE on sequence02 in the stand-in check). The factor graph takes
+   gravity from the IMU.
+3. Offline only: no live ROS node and no Orin build yet. Upstream reports 12.5 fps at
+   480x640 on an RTX 6000 Ada; the Orin will be several times slower (`input.frame_stride`).
+4. Images are mono8 replicated to three channels (the `/vio/*` contract); the network was
+   trained on colour.
+
 ## Layout
 
 ```text
 PPBv2_VIO/
 ├── docker/   Dockerfile (Humble + OpenVINS + tools), compose.yaml (laptop), compose.robot.yaml (Orin)
+│             Dockerfile.gpu + compose.gpu.yaml (MAC-VO bench, x86_64 + NVIDIA)
 ├── scripts/
 │   ├── run_robot_vio.sh      OpenVINS live on the robot from a calibration folder
 │   ├── run_bench.sh          offline (serial) run on a dataset or robot recording -> scored folder
@@ -136,7 +190,7 @@ PPBv2_VIO/
 │   ├── ppb_vio/              adapter (+ health gate, covariance scale), stream monitor, launch,
 │   │                         profiles (config/estimators/openvins_ppbv2.yaml), pure libs (lib/)
 │   └── ppb_vio_openvins/     openvins_serial: offline OpenVINS runner for the bench
-└── tools/                    kalibr_to_openvins, prepare_ppbv2, dataset loaders, evaluation,
+└── tools/                    kalibr_to_openvins, prepare_ppbv2, dataset loaders, evaluation, macvo_serial,
                               offline adapter, stress bags, plots (see tools/README.md)
 ```
 
