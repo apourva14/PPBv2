@@ -46,6 +46,14 @@ For implementation details, please refer to: [PPBv2 Imaging README](PPBv2_Imagin
 
 <img src="assets/ppbv2.png" width="100%" />
 
+## PPBv2 Simulation
+
+PPBv2 driving headland turns and crop rows in two NVIDIA Isaac Sim worlds, a winter apple orchard and a vineyard. It steers with the PPBv2 Navigation line-tracking controller on a pose fused from simulated stereo cameras, IMU, wheel odometry, and dual-antenna RTK GNSS, and keeps driving when GNSS is switched off ("GNSS lost" in the captions). The robot model is approximate and the sensor noise is assumed, not measured.
+
+<img src="assets/ppbv2_simulation.gif" width="100%" />
+
+Full video: [ppbv2_simulation.mp4](PPBv2_Simulation/media/ppbv2_simulation.mp4)
+
 ## PPBv2 Sample Data
 
 All data were collected during daylight hours.
