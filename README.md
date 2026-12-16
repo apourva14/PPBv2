@@ -54,6 +54,14 @@ PPBv2 driving headland turns and crop rows in two NVIDIA Isaac Sim worlds, a win
 
 Full video: [ppbv2_simulation.mp4](PPBv2_Simulation/media/ppbv2_simulation.mp4)
 
+### Driving Through GNSS Dropouts
+
+The same simulated vineyard with GNSS dropouts timed from a 2021 field recording. Left: with GNSS only, the robot stops at every dropout. Right: with stereo cameras, IMU, wheel odometry, and GNSS fused in GTSAM, it keeps driving.
+
+<img src="assets/ppbv2_gnss_dropouts.gif" width="100%" />
+
+Full video: [ppbv2_gnss_dropouts.mp4](PPBv2_Simulation/media/ppbv2_gnss_dropouts.mp4)
+
 ## PPBv2 Sample Data
 
 All data were collected during daylight hours.
