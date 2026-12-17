@@ -62,6 +62,8 @@ The same simulated vineyard with GNSS dropouts timed from a 2021 field recording
 
 Full video: [ppbv2_gnss_dropouts.mp4](PPBv2_Simulation/media/ppbv2_gnss_dropouts.mp4)
 
+Results, graphs and limitations: [GNSS Dropout Results](GNSS_DROPOUT_RESULTS.md)
+
 ## PPBv2 Sample Data
 
 All data were collected during daylight hours.
