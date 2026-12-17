@@ -1,0 +1,58 @@
+# ORB-SLAM3 (Univ. Zaragoza, GPL-3.0), stereo-inertial, loop closure OFF, Rosario v1
+# (ZED 672x376 @ 15 Hz, IMU ~142 Hz). Offline bench only:
+# scripts/run_bench.sh orbslam3 rosario_v1 <sequence>, built by scripts/build_orbslam3.sh
+# (UZ-SLAMLab/ORB_SLAM3, pinned there).
+#
+# ORB features matched against a local map, with local visual-inertial bundle adjustment
+# (keyframes, g2o) and IMU preintegration. With loopClosing 0 it does no place
+# recognition, loop correction or map merging, so it is a visual-inertial odometry
+# with a local map (relocalization in the current map still works). No covariance
+# output (the runner writes a placeholder).
+#
+# Camera and IMU calibration come from the dataset's openvins/ folder (Kalibr format,
+# chained stereo extrinsic, IMU noise acc_n 0.1, gyr_n 0.01, acc_w 1e-3, gyr_w 1e-4, rate
+# 142 Hz) via tools/orbslam3_config.py; ORB-SLAM3 rectifies the stereo pair itself.
+estimator: orbslam3
+# Measured on sequence02 (320 m; ATE position+yaw aligned / horizontal / RTE per 10 m):
+#   causal, output_from inertial_init (this profile)  3.1 / 2.6 / 1.64 m; repeat 3.4 / 2.7 / 1.90
+#   causal, output_from inertial_ba2                   2.8 / 1.9 / 0.50 m (first 18 m unscored)
+#   final trajectory (estimator/odom_final)            2.7 / 1.8 / 0.49 m; repeat 2.7 / 1.9 / 0.49
+# One map, no tracking loss, 14 ms tracking per frame. The from-init output jumps 4 m and
+# 7 m when the inertial BAs re-solve the map (5 s and 15 s after init). Heading holds
+# within ~1 deg; the error is a ~2 deg tilt of the world (vertical -4.2..+2.6 m).
+# Compare OpenVINS 3.0 m, MAC-VO 3.7 m, VINS-Fusion 14.8 m.
+input:
+  fps: 15
+runner:
+  # local_mapping_idle: wait for local mapping after each frame (repeatable, no lag);
+  # realtime: feed at the bag rate as the upstream examples do.
+  pacing: local_mapping_idle
+  # Start /vio/odom at inertial_init, or at inertial_ba2 (15 s of keyframes later): the
+  # two full inertial BAs after initialization can shift ORB-SLAM3's world by metres.
+  output_from: inertial_init
+  # stereo_inertial, or stereo (IMU unused: orbslam3_stereo_rosario_v1.yaml).
+  mode: stereo_inertial
+  # relative_motion.csv (visual factors for the GTSAM fusion): motion every Nth frame.
+  relative_stride: 5
+# Upstream EuRoC stereo-inertial values (Examples/Stereo-Inertial/EuRoC.yaml), except
+# loopClosing.
+settings:
+  loopClosing: 0
+  Stereo.ThDepth: 60.0
+  ORBextractor.nFeatures: 1200
+  ORBextractor.scaleFactor: 1.2
+  ORBextractor.nLevels: 8
+  ORBextractor.iniThFAST: 20
+  ORBextractor.minThFAST: 7
+# PLACEHOLDER /vio/odom pose covariance (ORB-SLAM3 has none): sigma = floor + per_m *
+# distance driven. Keeps the /vio/odom contract and the health gate working; not a noise
+# model, do not fuse with it.
+covariance:
+  position_sigma_floor_m: 0.05
+  position_sigma_per_m: 0.02
+  orientation_sigma_floor_deg: 0.5
+  orientation_sigma_deg_per_m: 0.02
+output:
+  odom_topic: /orbslam3/odomimu
+  # The runner writes the IMU velocity expressed in the IMU frame.
+  linear_velocity_frame: child

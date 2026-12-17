@@ -1,0 +1,18 @@
+diff --git a/include/System.h b/include/System.h
+index 872c86e..351e16d 100644
+--- a/include/System.h
++++ b/include/System.h
+@@ -186,6 +186,13 @@ public:
+ 
+     float GetImageScale();
+ 
++    // Read-only access for offline benchmark runners (PPBv2): the current frame's IMU
++    // state, the active map's inertial-initialization stage and the local-mapping queue.
++    // Call from the thread that calls Track*(); these do not change the algorithm.
++    Tracking* GetTracker() { return mpTracker; }
++    LocalMapping* GetLocalMapper() { return mpLocalMapper; }
++    Atlas* GetAtlas() { return mpAtlas; }
++
+ #ifdef REGISTER_TIMES
+     void InsertRectTime(double& time);
+     void InsertResizeTime(double& time);

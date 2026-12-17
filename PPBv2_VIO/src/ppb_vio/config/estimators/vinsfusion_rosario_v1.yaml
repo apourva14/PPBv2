@@ -1,0 +1,54 @@
+# VINS-Fusion (HKUST, GPL-3.0), stereo + IMU, Rosario v1 (ZED 672x376 @ 15 Hz, IMU ~142 Hz).
+# Offline bench only: scripts/run_bench.sh vinsfusion rosario_v1 <sequence>, built by
+# scripts/build_vinsfusion.sh (ROS 2 port zinuok/VINS-Fusion-ROS2, pinned there).
+#
+# Sliding-window optimization (10 keyframes, Ceres) over KLT-tracked corners and IMU
+# preintegration: the same family as OpenVINS (sparse corners + IMU), but a smoother
+# instead of a filter. It outputs no covariance (the runner writes a placeholder).
+#
+# Camera and IMU calibration come from the dataset's openvins/ folder (Kalibr format,
+# chained stereo extrinsic; IMU noise acc_n 0.1, gyr_n 0.01, acc_w 1e-3, gyr_w 1e-4,
+# which are also upstream's EuRoC values) via tools/vinsfusion_config.py.
+estimator: vinsfusion
+# Measured on sequence02 (320 m; ATE position+yaw aligned / horizontal / RTE per 10 m):
+#   upstream values below, 150 corners 30 px apart   17.7 / 16.7 / 2.70 m (repeat: 17.2 m)
+#   300 corners (max_cnt)                            17.2 / 16.2 / 2.65 m
+#   300 corners, 20 px apart (this profile)          14.8 / 14.2 / 2.25 m
+#   fixed time offset (estimate_td 0)                16.2 / 15.0 / 2.44 m
+#   solver uncapped (0.5 s, 20 iterations)           29.3 / 28.9 / 4.34 m
+#   online extrinsics (upstream estimate_extrinsic 1) 2281 m: diverges at 176 s
+# No variant diverged or reset except online extrinsics. The error is heading drift
+# (~45 deg over the run, steadily along the rows); position scale and the body-frame
+# velocity direction (0.8 deg lateral) are right. Compare OpenVINS 3.0 m, MAC-VO 3.7 m.
+# Upstream euroc_stereo_imu_config.yaml values, except where noted.
+settings:
+  # Changed: upstream 150 corners at least 30 px apart (see the table above).
+  max_cnt: 300
+  min_dist: 20
+  F_threshold: 1.0
+  flow_back: 1
+  # Wall-clock cap per solve, as upstream (real-time setting). Runs repeat exactly only
+  # while every solve finishes under it.
+  max_solver_time: 0.04
+  max_num_iterations: 8
+  keyframe_parallax: 10.0
+  g_norm: 9.81007
+  # Changed: upstream 1 (refine camera-IMU extrinsics online). Planar, low-rotation
+  # ground motion does not excite them; OpenVINS' online calibration drifted the stereo
+  # baseline 0.120 -> 0.170 m on sequence02. Hold the Kalibr calibration fixed.
+  estimate_extrinsic: 0
+  # Changed: upstream 0. Online camera-IMU time offset, as the OpenVINS profile keeps.
+  estimate_td: 1
+  td: 0.0
+# PLACEHOLDER /vio/odom pose covariance (VINS-Fusion has none): sigma = floor + per_m *
+# distance driven. Keeps the /vio/odom contract and the health gate working; not a noise
+# model, do not fuse with it.
+covariance:
+  position_sigma_floor_m: 0.05
+  position_sigma_per_m: 0.02
+  orientation_sigma_floor_deg: 0.5
+  orientation_sigma_deg_per_m: 0.02
+output:
+  odom_topic: /vins/odomimu
+  # The runner writes the IMU velocity expressed in the IMU frame.
+  linear_velocity_frame: child

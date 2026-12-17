@@ -8,7 +8,11 @@ Input: a folder with the downloaded files of sequence NN (scripts/fetch_rosario_
 Output folder:
     ros2_bag/                 MCAP, metadata v8 (Humble)
         /vio/cam0/image_raw, /vio/cam1/image_raw    sensor_msgs/Image mono8 (from bgr8,
-                                                    converted exactly as cv_bridge would)
+                                                    converted exactly as cv_bridge would);
+                                                    with --color the recorded bgr8, untouched
+                                                    (for MAC-VO, trained on colour; outside the
+                                                    mono8 /vio/* contract, so write it to its
+                                                    own folder, e.g. sequence02_color)
         /vio/cam0/camera_info, /vio/cam1/camera_info from calibrationNN.yaml (Kalibr)
         /vio/imu              sensor_msgs/Imu, frame imu_link, no orientation
         /wheel/odom           nav_msgs/Odometry odom -> base_link, as recorded
@@ -116,7 +120,7 @@ def camera_info(w, stamp, i, calib):
                                                   do_rectify=False))
 
 
-def convert_messages(reader, w, calib, stats):
+def convert_messages(reader, w, calib, stats, color=False):
     """Stream every required message from the ROS 1 reader into the ROS 2 writer."""
     t = w.t
     conns = [c for c in reader.connections if c.topic in REQUIRED_TOPICS]
@@ -143,16 +147,23 @@ def convert_messages(reader, w, calib, stats):
                 raise DatasetError(f'{topic}: {msg.width}x{msg.height} != calibration '
                                    f'{cal.width}x{cal.height}')
             stats['encodings'].add(msg.encoding)
-            if msg.encoding == 'bgr8':
+            if color:
+                if msg.encoding != 'bgr8':
+                    raise DatasetError(f'{topic}: --color needs bgr8, got {msg.encoding!r}')
+                encoding, step = 'bgr8', msg.step
+                pixels = np.asarray(msg.data, dtype=np.uint8)
+            elif msg.encoding == 'bgr8':
+                encoding, step = 'mono8', msg.width
                 pixels = bgr8_to_mono8(msg.data, msg.width, msg.height, msg.step)
             elif msg.encoding == 'mono8' and msg.step == msg.width:
+                encoding, step = 'mono8', msg.width
                 pixels = np.asarray(msg.data, dtype=np.uint8)
             else:
                 raise DatasetError(f'{topic}: unsupported encoding {msg.encoding!r}')
             hdr = w.header(stamp, CAM_FRAMES[i])
             w.write(f'/vio/cam{i}/image_raw', stamp, t['sensor_msgs/msg/Image'](
-                header=hdr, height=msg.height, width=msg.width, encoding='mono8',
-                is_bigendian=0, step=msg.width, data=pixels))
+                header=hdr, height=msg.height, width=msg.width, encoding=encoding,
+                is_bigendian=0, step=step, data=pixels))
             w.write(f'/vio/cam{i}/camera_info', stamp, camera_info(w, stamp, i, cal))
             stats['cam_stamps'][i].append(stamp)
         elif topic == IMU:
@@ -258,7 +269,7 @@ def write_estimator_inputs(out_dir, calib):
 
 
 def convert(number, download_dir, out_dir, delete_parts=False, delete_source=False,
-            stereo_source='camchain'):
+            stereo_source='camchain', color=False):
     download_dir, out_dir = Path(download_dir), Path(out_dir)
     parts, calib_name, gt_name = sequence_files(number)
     bag_dir = out_dir / 'ros2_bag'
@@ -310,7 +321,7 @@ def convert(number, download_dir, out_dir, delete_parts=False, delete_source=Fal
                 w.add('/vio/imu', 'sensor_msgs/msg/Imu')
                 w.add('/wheel/odom', 'nav_msgs/msg/Odometry')
                 w.add('/tf_static', 'tf2_msgs/msg/TFMessage', TF_STATIC_QOS)
-                convert_messages(reader, w, calib, stats)
+                convert_messages(reader, w, calib, stats, color)
         gt_ns = (gt[:, 0] * 1e9).astype(np.int64)
         n_gt_inside = int(np.sum((gt_ns >= bag_span[0]) & (gt_ns <= bag_span[1])))
         errors, unpaired, accel_norm, imu = validate(stats, n_gt_inside)
@@ -358,6 +369,7 @@ def convert(number, download_dir, out_dir, delete_parts=False, delete_source=Fal
         'bag_metadata_version': HUMBLE_BAG_VERSION,
         'message_counts': w.counts,
         'image_encodings_in_source': sorted(stats['encodings']),
+        'image_encoding_written': 'bgr8' if color else 'mono8',
         'non_increasing_stamps_dropped': stats['non_increasing'],
         'unpaired_stereo_stamps': unpaired,
         'start_ns': int(bag_span[0]),
@@ -393,6 +405,9 @@ def main():
     parser.add_argument('--stereo-source', choices=('camchain', 'imu'), default='camchain',
                         help="cam1 extrinsic: chained from the stereo calibration (default) or the "
                              "file's own cam1 T_cam_imu (see rosario_v1.read_calibration)")
+    parser.add_argument('--color', action='store_true',
+                        help='keep the recorded bgr8 images (MAC-VO) instead of mono8; '
+                             'use a separate output folder')
     parser.add_argument('--configs-only', action='store_true',
                         help='only (re)write platform.yaml and the estimator calibration files')
     args = parser.parse_args()
@@ -404,7 +419,8 @@ def main():
                 print(f'wrote {path}')
             return 0
         report = convert(args.sequence, args.download_dir, args.out_dir,
-                         args.delete_parts, args.delete_source, args.stereo_source)
+                         args.delete_parts, args.delete_source, args.stereo_source,
+                         args.color)
     except DatasetError as exc:
         print(f'ERROR: {exc}', file=sys.stderr)
         return 1

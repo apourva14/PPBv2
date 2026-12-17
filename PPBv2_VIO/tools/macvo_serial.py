@@ -17,13 +17,25 @@ the rig calibration, feeds every pair to MAC-VO and writes, under <run>/estimato
     timing.csv            stamp_s,process_s per frame (GPU-synchronized wall time)
     macvo_poses.npy       raw MAC-VO output [stamp_ns, x, y, z, qx, qy, qz, qw] per frame
                           (first-camera frame, NED camera axes)
+    macvo_pose_info.npy   (N, 2, 6, 6) [robust, plain] information of each solved pose from
+                          TwoFrame_PGO_Cov (tools/macvo_ext.py); NaN where none
+    relative_motion.npz   the frame-to-frame IMU motions with MAC-VO's covariance: the
+                          visual between-factors of the factor graph (see below)
     serial_summary.json   counts, rectified intrinsics, lost frames, peak VRAM
 and <run>/estimator_config/macvo.yaml, the exact MAC-VO configuration used.
 
     --from-poses <macvo_poses.npy>   skip MAC-VO and redo only the frame conversion
                                      (no GPU needed)
 
-Twist and covariance in odom/ are NOT MAC-VO outputs; see ppb_vio.lib.macvo_frames.
+relative_motion.npz (k = 1..N-1, IMU frame I):
+    from_ns, to_ns        stamps of frames k-1 and k
+    pose                  (N-1, 4, 4) T_Ik-1Ik
+    covariance            (N-1, 6, 6) GTSAM Pose3 order [rotation, translation], right
+                          perturbation: T_true = T Exp(xi), as a gtsam BetweenFactorPose3
+
+relative_motion.npz is written whenever the optimizer is TwoFrame_PGO_Cov. Pose covariance
+in odom/ is MAC-VO's, chained, only when the profile says `covariance.source: macvo`;
+otherwise (and always for twist) a placeholder. See ppb_vio.lib.macvo_frames.
 Exit: 0 ok, 1 error, 3 fewer than two poses (never tracked).
 """
 
@@ -40,13 +52,27 @@ import yaml
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'ppb_vio'))
 from ppb_vio.lib.macvo_frames import (  # noqa: E402
-    apply_overrides, macvo_to_imu_trajectory, PlaceholderCovariance, transform)
+    apply_overrides, gtsam_order, inverse, macvo_to_imu_trajectory, PlaceholderCovariance,
+    transform)
 from ppb_vio.lib.transforms import quat_to_rot  # noqa: E402
 from ppb_vio_tools.euroc import DatasetError  # noqa: E402
 from ppb_vio_tools.macvo_io import (  # noqa: E402
     read_rig, rectify, stereo_pairs, write_odometry_bag)
 
 DEFAULT_MACVO_ROOT = '/opt/vio/macvo'
+INFO_KINDS = ('robust', 'plain')     # order of macvo_pose_info.npy's second axis
+
+
+def covariance_settings(profile):
+    """Profile `covariance:` -> (placeholder, source, information kind, scale)."""
+    cfg = dict(profile.get('covariance') or {})
+    source = cfg.pop('source', 'placeholder')
+    kind = cfg.pop('macvo_information', 'robust')
+    scale = float(cfg.pop('macvo_scale', 1.0))
+    if source not in ('macvo', 'placeholder') or kind not in INFO_KINDS or not scale > 0:
+        raise ValueError(f'covariance: source {source!r}, macvo_information {kind!r}, '
+                         f'macvo_scale {scale} (macvo|placeholder, robust|plain, > 0)')
+    return PlaceholderCovariance(**cfg), source, kind, scale
 
 
 def base_from_imu(platform_path):
@@ -56,7 +82,10 @@ def base_from_imu(platform_path):
 
 
 def run_macvo(profile, rect, bag, run_dir, macvo_root, max_frames):
-    """Feed the bag to MAC-VO. Returns (stamps_ns, poses (N, 7), timing rows, info)."""
+    """Feed the bag to MAC-VO.
+
+    Returns (stamps_ns, poses (N, 7), timing rows, info, pose information (N, 2, 6, 6) or
+    None when the optimizer does not export it)."""
     macvo_root = Path(macvo_root).resolve()
     if not (macvo_root / 'Odometry' / 'MACVO.py').is_file():
         raise DatasetError(f'MAC-VO not found at {macvo_root} (docker/Dockerfile.gpu)')
@@ -67,6 +96,7 @@ def run_macvo(profile, rect, bag, run_dir, macvo_root, max_frames):
     import torch
     from DataLoader import SmartResizeFrame, StereoData, StereoFrame
     from Odometry.MACVO import MACVO
+    import macvo_ext  # noqa: F401  registers SpreadCovSelector_NoDepth, TwoFrame_PGO_Cov
     from Utility.Config import asNamespace, load_config
     from Utility.Timer import Timer
 
@@ -122,10 +152,16 @@ def run_macvo(profile, rect, bag, run_dir, macvo_root, max_frames):
     lost = int(frames.data['need_interp'].tensor.sum().item())
     if len(poses) != len(stamps):
         raise DatasetError(f'MAC-VO returned {len(poses)} poses for {len(stamps)} frames')
+    pose_info = None
+    if hasattr(system.Optimizer, 'pose_information'):
+        pose_info = np.full((len(stamps), len(INFO_KINDS), 6, 6), np.nan)
+        for k, pair in system.Optimizer.pose_information.items():
+            if 0 <= k < len(stamps):
+                pose_info[k] = np.stack(pair)
     info = {'input': stats, 'frames_processed': len(stamps), 'frames_interpolated': lost,
             'device': 'cuda' if cuda else 'cpu',
             'peak_vram_gb': round(torch.cuda.max_memory_allocated() / 1e9, 3) if cuda else None}
-    return np.asarray(stamps, dtype=np.int64), poses, timing, info
+    return np.asarray(stamps, dtype=np.int64), poses, timing, info, pose_info
 
 
 def main():
@@ -152,20 +188,25 @@ def main():
         rig = read_rig(Path(args.calibration_dir).resolve())
         rect = rectify(rig, float(profile['input'].get('rectify_alpha', 0.0)))
         t_base_imu = base_from_imu(Path(args.platform).resolve())
+        placeholder, cov_source, info_kind, info_scale = covariance_settings(profile)
         if args.from_poses:
             raw = np.load(Path(args.from_poses).resolve())
             stamps, poses, timing = raw[:, 0].astype(np.int64), raw[:, 1:8], []
             info = {'from_poses': str(args.from_poses)}
+            saved_info = Path(args.from_poses).resolve().parent / 'macvo_pose_info.npy'
+            pose_info = np.load(saved_info) if saved_info.is_file() else None
         else:
             if not args.bag:
                 parser.error('--bag is required unless --from-poses is given')
-            stamps, poses, timing, info = run_macvo(
+            stamps, poses, timing, info, pose_info = run_macvo(
                 profile, rect, Path(args.bag).resolve(), Path(args.run_dir).resolve(),
                 args.macvo_root, args.max_frames)
             np.save(out / 'macvo_poses.npy',
                     np.concatenate([stamps[:, None].astype(np.float64), poses], axis=1))
             # float64 holds ns stamps only to ~256 ns; keep the exact integers alongside.
             np.save(out / 'macvo_stamps_ns.npy', stamps)
+            if pose_info is not None:
+                np.save(out / 'macvo_pose_info.npy', pose_info)
             with open(out / 'timing.csv', 'w') as f:
                 f.write('stamp_s,process_s\n')
                 f.writelines(f'{s:.9f},{p:.6f}\n' for s, p in timing)
@@ -173,17 +214,45 @@ def main():
         if args.from_poses and (Path(args.from_poses).resolve().parent / exact.name).is_file():
             stamps = np.load(Path(args.from_poses).resolve().parent / exact.name)
 
+        if cov_source == 'macvo' and pose_info is None:
+            raise DatasetError('covariance.source is macvo but there is no MAC-VO pose '
+                               'information (optimizer type TwoFrame_PGO_Cov?)')
+        # Exported whenever the optimizer provides it; chained into odom/ only for source macvo.
+        information = (pose_info[:, INFO_KINDS.index(info_kind)]
+                       if pose_info is not None else None)
         summary = {'estimator': 'macvo', 'odometry_written': 0, 'initialized': len(stamps) >= 2,
-                   'rectification': rect.report(), 'covariance': 'placeholder (not from MAC-VO)',
+                   'rectification': rect.report(),
+                   'covariance': (f'MAC-VO two-frame information ({info_kind}) x {info_scale}, '
+                                  'chained' if cov_source == 'macvo'
+                                  else 'placeholder (not from MAC-VO)'),
                    'wall_seconds': None, **info}
         if len(stamps) >= 2:
-            cov = PlaceholderCovariance(**(profile.get('covariance') or {}))
             traj = macvo_to_imu_trajectory(stamps, poses, rig.t_imu_cam[0], rect.r_rect_left,
-                                           t_base_imu, cov)
+                                           t_base_imu, placeholder, information, info_scale,
+                                           chain_information=cov_source == 'macvo')
             summary['odometry_written'] = write_odometry_bag(
                 out / 'odom', profile['output']['odom_topic'], traj)
             summary['data_seconds'] = round(float(stamps[-1] - stamps[0]) * 1e-9, 3)
             summary['camera_path_m'] = round(float(traj.distance_m[-1]), 3)
+            if traj.relative_covariance is not None:
+                rel = traj.relative_covariance[1:]
+                # covariance: raw MAC-VO x macvo_scale, NOT yet calibrated (see profile).
+                np.savez(out / 'relative_motion.npz', from_ns=stamps[:-1], to_ns=stamps[1:],
+                         pose=np.stack([inverse(a) @ b for a, b in
+                                        zip(traj.poses[:-1], traj.poses[1:])]),
+                         covariance=gtsam_order(rel))
+                valid = pose_info[1:, INFO_KINDS.index(info_kind)]
+                summary['relative_covariance'] = {
+                    'pairs': len(rel),
+                    'pairs_without_information': int(sum(
+                        not np.isfinite(v).all() for v in valid)),
+                    'translation_sigma_m_median': round(float(np.median(
+                        np.sqrt(np.trace(rel[:, :3, :3], axis1=1, axis2=2)))), 5),
+                    'rotation_sigma_deg_median': round(float(np.degrees(np.median(
+                        np.sqrt(np.trace(rel[:, 3:, 3:], axis1=1, axis2=2))))), 4)}
+            # Spacing of the frames MAC-VO was fed (input.frame_stride widens it); the bench
+            # sizes the ground-truth interpolation window from it.
+            summary['output_period_s_median'] = round(float(np.median(np.diff(stamps))) * 1e-9, 4)
         if timing:
             process = np.array([p for _, p in timing])
             summary['process_ms_median'] = round(float(np.median(process)) * 1e3, 2)

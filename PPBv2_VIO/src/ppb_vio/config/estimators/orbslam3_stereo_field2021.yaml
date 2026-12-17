@@ -1,0 +1,34 @@
+# ORB-SLAM3 in STEREO mode, loop closure OFF, for the 2021-10-19 vineyard recording (ZED B at
+# 1104x621, only about 1.5 images per second, 0.3 m apart: hence more features than elsewhere).
+estimator: orbslam3
+input:
+  fps: 2
+runner:
+  # local_mapping_idle: wait for local mapping after each frame (repeatable, no lag);
+  # realtime: feed at the bag rate as the upstream examples do.
+  pacing: local_mapping_idle
+  mode: stereo
+  # relative_motion.csv (visual factors for the GTSAM fusion): motion every Nth frame.
+  relative_stride: 1
+# Upstream EuRoC stereo-inertial values (Examples/Stereo-Inertial/EuRoC.yaml), except
+# loopClosing.
+settings:
+  loopClosing: 0
+  Stereo.ThDepth: 60.0
+  ORBextractor.nFeatures: 3000
+  ORBextractor.scaleFactor: 1.2
+  ORBextractor.nLevels: 8
+  ORBextractor.iniThFAST: 15
+  ORBextractor.minThFAST: 5
+# PLACEHOLDER /vio/odom pose covariance (ORB-SLAM3 has none): sigma = floor + per_m *
+# distance driven. Keeps the /vio/odom contract and the health gate working; not a noise
+# model, do not fuse with it.
+covariance:
+  position_sigma_floor_m: 0.05
+  position_sigma_per_m: 0.02
+  orientation_sigma_floor_deg: 0.5
+  orientation_sigma_deg_per_m: 0.02
+output:
+  odom_topic: /orbslam3/odomimu
+  # The runner writes the IMU velocity expressed in the IMU frame.
+  linear_velocity_frame: child

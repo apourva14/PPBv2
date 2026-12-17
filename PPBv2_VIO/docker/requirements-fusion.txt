@@ -1,0 +1,8 @@
+# GTSAM fusion bench (tools/gtsam_fusion.py), Python 3.10. gtsam 4.2 needs numpy 1.x.
+# scripts/setup_fusion_venv.sh installs it.
+gtsam==4.2
+numpy==1.26.4
+rosbags==0.11.5
+PyYAML==6.0.2
+pytest==9.1.1
+setuptools==65.5.0

@@ -1,7 +1,7 @@
 # MAC-VO (learned stereo visual odometry, CMU AirLab, MIT) on PPBv2 recordings
 # (stereo navigation camera, 30 Hz). GPU only: runs in docker/Dockerfile.gpu through
-# scripts/run_bench.sh macvo ppbv2 <name>. Same settings as macvo_rosario_v1 until
-# robot recordings say otherwise; raise frame_stride if the GPU cannot hold 30 Hz.
+# scripts/run_bench.sh macvo ppbv2 <name>. Same settings as macvo_rosario_v1 (see its
+# header for the measurements) until robot recordings say otherwise.
 #
 # Why it is here: OpenVINS tracks sparse corners and treats every match as equally
 # reliable, which is what repetitive crop rows break. MAC-VO's matcher predicts a
@@ -9,7 +9,7 @@
 # Its weights come from TartanAir (synthetic); nothing here is tuned to a field yet, so
 # this profile is the upstream "fast" configuration, unchanged except as listed.
 #
-# What MAC-VO is not: no IMU, no gravity, no loop closure, no pose covariance, and
+# What MAC-VO is not: no IMU, no gravity, no loop closure, and
 # frame-to-frame only (drift accumulates). It is a relative-motion sensor for the factor
 # graph, not a replacement for it.
 estimator: macvo
@@ -21,6 +21,16 @@ upstream:
 overrides:
   # Dense mapping (2000 extra points per frame kept in memory) is not used by the bench.
   args.mapping: false
+  # Upstream TwoFrame_PGO, same solve (sequence02: identical trajectory), plus the 6x6
+  # information of every frame-to-frame motion -> estimator/relative_motion.npz, the
+  # visual between-factors for the factor graph (tools/macvo_ext.py).
+  optimizer.type: TwoFrame_PGO_Cov
+  # Optional, NOT the default: tools/macvo_ext.py SpreadCovSelector_NoDepth picks the same
+  # candidates evenly over a grid instead of at random (random follows the textured
+  # ground near the robot). Sequence02, colour, every 5th: ATE 3.61 m vs 3.72, vertical
+  # drift -14%, but horizontal 2.63 m vs 2.35 (+12%); no clear gain, so not adopted.
+  # keypoint: {type: SpreadCovSelector_NoDepth, args: {device: cuda, kernel_size: 7,
+  #   mask_width: 32, max_match_cov: 100.0, grid_rows: 4, grid_cols: 8}}
 input:
   left_topic: /vio/cam0/image_raw
   right_topic: /vio/cam1/image_raw
@@ -28,12 +38,21 @@ input:
   rectify_alpha: 0.0
   # {height: H, width: W} to scale + centre-crop (MAC-VO SmartResizeFrame), null = native.
   resize: null
-  # Use every Nth stereo pair (2 halves the frame rate the GPU must keep up with).
-  frame_stride: 1
-# PLACEHOLDER, not estimated by MAC-VO: sigma = floor + per_m * distance driven. It keeps
-# the /vio/odom contract and the health gate working; do not fuse with it. The real
-# per-pair covariance comes from MAC-VO's two-frame optimizer (not exported upstream yet).
+  # Same ~0.33 s spacing as macvo_rosario_v1 (every 5th at 15.4 Hz, where it was best):
+  # every 10th at 30 Hz. Not yet measured on robot recordings.
+  frame_stride: 10
+# /vio/odom pose covariance. source: placeholder = floor + per_m * distance driven (the
+# fields below), there to keep the /vio/odom contract and the health gate working; NOT a
+# noise model, do not fuse with it. source: macvo = MAC-VO's own frame-to-frame
+# covariance (robust | plain information) x macvo_scale, chained. Not the default yet:
+# raw it is far too confident (sequence02: ~3 mm and 0.026 deg per pair, position NEES
+# ~66000 vs 3), because 200 matches are treated as independent and the drift is
+# systematic (pitch, heading), not white. The scale is calibrated in the factor-graph
+# stage; relative_motion.npz carries the raw values x macvo_scale either way.
 covariance:
+  source: placeholder
+  macvo_information: robust
+  macvo_scale: 1.0
   position_sigma_floor_m: 0.05
   position_sigma_per_m: 0.02
   orientation_sigma_floor_deg: 0.5

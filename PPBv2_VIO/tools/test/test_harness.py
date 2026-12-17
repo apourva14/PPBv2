@@ -343,6 +343,22 @@ def test_convert_synthetic_rosario_sequence(tmp_path, monkeypatch):
         prepare_rosario_v1.convert(4, src, tmp_path / 'out')
 
 
+def test_convert_color_keeps_recorded_bgr8(tmp_path, monkeypatch):
+    src = write_ros1_sequence(tmp_path / 'download', n_frames=12)
+    monkeypatch.setitem(prepare_rosario_v1.SEQUENCES, 4,
+                        {'parts': 1, 'md5': file_md5(src / 'sequence04.bag')})
+    report = prepare_rosario_v1.convert(4, src, tmp_path / 'out', color=True)
+    assert report['image_encoding_written'] == 'bgr8'
+    from rosbags.highlevel import AnyReader
+    with AnyReader([tmp_path / 'out' / 'ros2_bag']) as reader:
+        conn = next(c for c in reader.connections if c.topic == '/vio/cam1/image_raw')
+        msgs = [reader.deserialize(raw, conn.msgtype)
+                for _, _, raw in reader.messages(connections=[conn])]
+    assert len(msgs) == 12
+    assert all(m.encoding == 'bgr8' and m.step == 24 and len(m.data) == 96 for m in msgs)
+    assert set(np.asarray(msgs[5].data).tolist()) == {5}       # pixels untouched
+
+
 def test_convert_refuses_imu_not_in_si_units(tmp_path, monkeypatch):
     src = write_ros1_sequence(tmp_path / 'download', accel_z=1.0)        # in g, not m/s^2
     monkeypatch.setitem(prepare_rosario_v1.SEQUENCES, 4,

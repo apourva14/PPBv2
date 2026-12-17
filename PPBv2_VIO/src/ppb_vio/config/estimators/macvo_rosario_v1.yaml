@@ -5,10 +5,23 @@
 # Why it is here: OpenVINS tracks sparse corners and treats every match as equally
 # reliable, which is what repetitive crop rows break. MAC-VO's matcher predicts a
 # covariance per match and both selects keypoints and weights the pose solve with it.
-# Its weights come from TartanAir (synthetic); nothing here is tuned to a field yet, so
-# this profile is the upstream "fast" configuration, unchanged except as listed.
+# Its weights come from TartanAir (synthetic). This profile is the upstream "fast"
+# configuration, unchanged except as listed, fed every 5th colour stereo pair.
 #
-# What MAC-VO is not: no IMU, no gravity, no loop closure, no pose covariance, and
+# Run it on the colour copy of the sequence (the network was trained on colour):
+#   tools/prepare_rosario_v1.py N <download dir> /data/rosario_v1/sequenceNN_color --color
+#   scripts/run_bench.sh macvo rosario_v1 sequenceNN_color
+# Measured on sequence02 (320 m, RTX 3050, ATE position+yaw / horizontal / RTE per 10 m):
+#   grey, every frame      13.4 / 7.4 / 2.35 m   colour, every 3rd   5.8 / 3.0 / 0.94 m
+#   grey, every 5th         3.9 / 3.4 / 0.73 m   colour, every 5th   3.8 / 2.4 / 0.63 m
+#   (wheel odometry alone 4.4 m; run-to-run spread ~3%)
+# Orientation drift grows with the number of frame-to-frame steps, so fewer, wider-spaced
+# pairs drift less (every frame: ~38 deg of heading drift; every 5th: within ~2 deg for
+# most of the run, the rest is pitch: -3 m to +7 m vertical). The paper's depth-aware
+# CovAwareSelector (keeps only near points with confident depth) was 2-3x worse here
+# (10.2 m at every 5th): far points hold rotation in crop rows; keep the NoDepth selector.
+#
+# What MAC-VO is not: no IMU, no gravity, no loop closure, and
 # frame-to-frame only (drift accumulates). It is a relative-motion sensor for the factor
 # graph, not a replacement for it.
 estimator: macvo
@@ -20,6 +33,16 @@ upstream:
 overrides:
   # Dense mapping (2000 extra points per frame kept in memory) is not used by the bench.
   args.mapping: false
+  # Upstream TwoFrame_PGO, same solve (sequence02: identical trajectory), plus the 6x6
+  # information of every frame-to-frame motion -> estimator/relative_motion.npz, the
+  # visual between-factors for the factor graph (tools/macvo_ext.py).
+  optimizer.type: TwoFrame_PGO_Cov
+  # Optional, NOT the default: tools/macvo_ext.py SpreadCovSelector_NoDepth picks the same
+  # candidates evenly over a grid instead of at random (random follows the textured
+  # ground near the robot). Sequence02, colour, every 5th: ATE 3.61 m vs 3.72, vertical
+  # drift -14%, but horizontal 2.63 m vs 2.35 (+12%); no clear gain, so not adopted.
+  # keypoint: {type: SpreadCovSelector_NoDepth, args: {device: cuda, kernel_size: 7,
+  #   mask_width: 32, max_match_cov: 100.0, grid_rows: 4, grid_cols: 8}}
 input:
   left_topic: /vio/cam0/image_raw
   right_topic: /vio/cam1/image_raw
@@ -27,12 +50,22 @@ input:
   rectify_alpha: 0.0
   # {height: H, width: W} to scale + centre-crop (MAC-VO SmartResizeFrame), null = native.
   resize: null
-  # Use every Nth stereo pair (2 halves the frame rate the GPU must keep up with).
-  frame_stride: 1
-# PLACEHOLDER, not estimated by MAC-VO: sigma = floor + per_m * distance driven. It keeps
-# the /vio/odom contract and the health gate working; do not fuse with it. The real
-# per-pair covariance comes from MAC-VO's two-frame optimizer (not exported upstream yet).
+  # Use every Nth stereo pair: 5 = ~3 Hz at Rosario's 15.4 Hz, ~0.3 m apart at 1 m/s
+  # (see the table above; also 5x less GPU work). The bench widens the ground-truth
+  # matching window to match (run_bench.sh, max_bracket_s in run_info.yaml).
+  frame_stride: 5
+# /vio/odom pose covariance. source: placeholder = floor + per_m * distance driven (the
+# fields below), there to keep the /vio/odom contract and the health gate working; NOT a
+# noise model, do not fuse with it. source: macvo = MAC-VO's own frame-to-frame
+# covariance (robust | plain information) x macvo_scale, chained. Not the default yet:
+# raw it is far too confident (sequence02: ~3 mm and 0.026 deg per pair, position NEES
+# ~66000 vs 3), because 200 matches are treated as independent and the drift is
+# systematic (pitch, heading), not white. The scale is calibrated in the factor-graph
+# stage; relative_motion.npz carries the raw values x macvo_scale either way.
 covariance:
+  source: placeholder
+  macvo_information: robust
+  macvo_scale: 1.0
   position_sigma_floor_m: 0.05
   position_sigma_per_m: 0.02
   orientation_sigma_floor_deg: 0.5

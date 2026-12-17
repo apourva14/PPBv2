@@ -1,0 +1,69 @@
+# GTSAM fusion bench (tools/gtsam_fusion.py), Rosario v1: IMU + ORB-SLAM3 in STEREO mode
+# (orbslam3_stereo_rosario_v1: the frontend does not use the IMU) + wheel odometry (+ GNSS).
+# As gtsam_orbslam3_rosario_v1 but with the IMU factor at its calibrated noise.
+#
+# Rosario's only GNSS is the RTK track that is also the ground truth, so a run is scored
+# either without GNSS (gnss.mode none: the evaluator's usual aligned ATE) or with GNSS
+# switched off in simulated outages (outages: drift inside each outage, no alignment).
+# Fusing GNSS everywhere (always) and scoring against it is circular: a sanity check only.
+# Rosario has one antenna, so no heading factor; PPBv2's dual-antenna receiver adds one.
+fusion: gtsam
+imu:
+  # Noise densities and bias random walks: the dataset's kalibr_imu_chain.yaml (the same
+  # values every frontend uses); noise_override: {acc_n: ..} replaces some.
+  noise_override: {}
+  gravity_mps2: 9.81
+  integration_sigma: 1.0e-4
+  bias_integration_sigma: 3.0e-3
+initial:
+  # Roll/pitch from the mean specific force over the first attitude_window_s (the robot
+  # is already moving, hence the loose sigma); velocity from the wheels.
+  attitude_window_s: 0.5
+  roll_pitch_sigma_deg: 3.0
+  velocity_sigma_mps: 0.3
+  acc_bias_sigma: 0.2
+  gyr_bias_sigma: 0.02
+  # With GNSS: initial heading = course of the first heading_init_distance_m of track.
+  gnss_heading_sigma_deg: 10.0
+visual:
+  use: true
+  # ORB-SLAM3 gives no covariance: sigma = the floors, per pair (5 frames, ~0.4 m).
+  cov_scale: 1.0
+  rot_floor_deg: 0.05
+  trans_floor_m: 0.02
+  huber: 1.345
+wheel:
+  use: true
+  # Per keyframe pair (~0.3 m), base_link: forward sigma = x_floor + x_frac * distance,
+  # yaw = yaw_floor + yaw_frac * turn; lateral/vertical fixed; roll/pitch loose (wheels
+  # do not see them). Starting values, to be swept.
+  x_floor_m: 0.01
+  x_frac: 0.05
+  lateral_m: 0.02
+  vertical_m: 0.05
+  roll_pitch_deg: 5.0
+  yaw_floor_deg: 0.3
+  yaw_frac: 0.1
+  huber: 1.345
+gnss:
+  mode: none            # none | outages | always (run_gtsam_fusion.sh --gnss overrides)
+  rate_hz: 1.0
+  sigma_h_m: 0.02       # RTK fixed
+  sigma_v_m: 0.05
+  huber: 1.345
+  # outages: GNSS for first_on_s, then off_s without / on_s with, repeating.
+  first_on_s: 30.0
+  on_s: 30.0
+  off_s: 60.0
+  heading_init_distance_m: 3.0
+  # Start position: the fix nearest the first keyframe, at most this far off in time.
+  start_gap_max_s: 1.0
+isam2:
+  relinearize_threshold: 0.01
+  relinearize_skip: 1
+output:
+  odom_topic: /fusion/odomimu
+  linear_velocity_frame: child
+  # Twist covariance on the output (the pose covariance is iSAM2's marginal).
+  linear_velocity_sigma_mps: 0.1
+  angular_velocity_sigma_radps: 0.02
