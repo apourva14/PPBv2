@@ -80,7 +80,3 @@ Over ten consecutive 60 s losses, the error stays below 0.71 m, with the worst c
 2. Drive GNSS availability in simulation from sky visibility through the tree canopy, instead of fixed time windows.
 3. Replace the assumed noise values with measured ones, using a new PPBv2 recording with IMU, wheel odometry and stereo images at 10–15 frames per second.
 
-## Code
-
-- Simulation: [`PPBv2_Simulation/`](PPBv2_Simulation/)
-- Fusion and visual odometry: [`PPBv2_VIO/`](PPBv2_VIO/) (`tools/gtsam_fusion.py`, `tools/field2021_fusion.py`, `tools/sift_stereo_vo.py`)
