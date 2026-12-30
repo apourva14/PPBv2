@@ -1,10 +1,3 @@
-# PPBv2
-
-Last updated by [Yiyuan Lin](mailto:yl3663@cornell.edu) on Oct 04, 2026
-
-[[**`Project Page`**](https://yiyuanlinxx.github.io/robots/ppbv2)] [[**`Paper (Robot Navigation)`**](https://doi.org/10.48550/arXiv.2609.28933)] [[**`Citation`**](#citation)]
-
----
 
 This repository includes the codebase for our phenotyping robot PhytoPatholoBot version 2 (PPBv2). PPBv2 is a mobile robotic platform designed for high-throughput phenotyping in field environments and optimized for tasks such as disease phenotyping, supporting precise spatiotemporal mapping of phenotypic traits. Equipped with an active illumination system and stereo imaging, PPBv2 enables robust and consistent visual data acquisition under natural lighting variability. The robot is powered by a Raspberry Pi 5 for navigation control and integrates with external triggers and logging systems for synchronized image capture and georeferencing.
 
